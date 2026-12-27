@@ -423,7 +423,14 @@ button:hover {
     </form>
   </div>
 
-  <div id="expenseList"></div>
+ <div id="expenseList"></div>
+
+<button
+  id="deleteAllButton"
+  type="button"
+  class="danger wide">
+  🗑️ Delete All Expenses
+</button> 
 </section>
 
 </main>
@@ -1122,6 +1129,38 @@ $('exportButton').addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 });
 
+// DELETE ALL EXPENSES
+
+$('deleteAllButton').addEventListener('click', () => {
+
+  if (expenses.length === 0) {
+    alert('There are no expenses to delete.');
+    return;
+  }
+
+  const confirmation = confirm(
+    `Are you sure you want to delete all ${expenses.length} expenses?\n\n` +
+    'This action cannot be undone!'
+  );
+
+  if (!confirmation) return;
+
+  const previousExpenses = expenses;
+
+  expenses = [];
+
+  if (save()) {
+    cancelEdit();
+    render();
+
+    $('importStatus').textContent =
+      'All expense entries have been deleted successfully.';
+  } else {
+    expenses = previousExpenses;
+  }
+
+});  
+  
 // INITIAL DISPLAY
 
 render();
