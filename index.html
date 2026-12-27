@@ -366,7 +366,8 @@ button:hover {
          aria-label="Choose expense text file">
 
   <div class="hint">
-    Import format: Groceries - 500 (one expense per line).
+    Import format: YYYY-MM-DD | Category | Description | Amount.
+    Older TXT files are also supported.
     Existing records are kept.
   </div>
 
@@ -840,7 +841,7 @@ $('graphButton').addEventListener('click', () => {
   }
 });
 
-// AUTOMATIC CATEGORY DETECTION
+// AUTOMATIC CATEGORY DETECTION FOR OLD TXT FILES
 
 function normalizeReason(text) {
   return text.trim()
@@ -866,7 +867,7 @@ function guessCategory(reason) {
     ['Shopping', /jacket|clothes|shirt|shoes|shopping/],
     ['Household', /jhadu|cleaning|broom/],
     ['Personal', /shampoo|salon|grooming/],
-    ['Transportation', /auto|cab|taxi|bus|train/],
+    ['Transportation', /parking|auto|cab|taxi|bus|train/],
     ['Healthcare', /medicine|doctor|hospital|pharmacy/],
     ['Groceries', /grocery|groceries|dmart|vegetable|fruit|ande|egg|dudh|milk|pyaz|matar|mirch|mosambi|patla|dahi garlic butter/],
     ['Food', /poha|pizza|juice|chicken|chocken|noodle|pastry|biscuit|kurkure|idki|vada|panipuri|limbu pani|food|tea|coffee|dahi/],
@@ -896,34 +897,67 @@ function parseTXT(text) {
 
     if (!value) return;
 
-    // Ignore the exported total line.
-    if (
-      /^total\s*[-:]\s*(?:rs\.?\s*|₹\s*)?[\d,]+(?:\.\d+)?\s*$/i
-        .test(value)
-    ) {
-      return;
+    if (/^Total\s*[-:]/i.test(value)) return;
+
+    let reason, amount, category, date;
+
+    if (value.includes('|')) {
+      const parts = value.split('|').map(x => x.trim());
+
+      if (parts.length !== 4) {
+        invalid.push(index + 1);
+        return;
+      }
+
+      const [dateText, categoryText, reasonText, amountText] = parts;
+
+      if (dateText === 'N/A') {
+        date = null;
+      } else if (/^\d{4}-\d{2}-\d{2}$/.test(dateText)) {
+        const parsed = new Date(dateText + 'T12:00:00');
+
+        if (
+          isNaN(parsed.getTime()) ||
+          parsed.getFullYear() !== Number(dateText.slice(0, 4)) ||
+          parsed.getMonth() + 1 !== Number(dateText.slice(5, 7)) ||
+          parsed.getDate() !== Number(dateText.slice(8, 10))
+        ) {
+          invalid.push(index + 1);
+          return;
+        }
+
+        date = parsed.toISOString();
+      } else {
+        invalid.push(index + 1);
+        return;
+      }
+
+      category = categoryText;
+      reason = reasonText;
+      amount = Number(amountText.replace(/[,₹]/g, ''));
+
+      if (!catMap[category]) {
+        invalid.push(index + 1);
+        return;
+      }
+
+    } else {
+      const match = value.match(
+        /^(.*?)\s+-\s+(?:rs\.?\s*|₹\s*)?([\d,]+(?:\.\d{1,2})?)\s*$/i
+      );
+
+      if (!match) {
+        invalid.push(index + 1);
+        return;
+      }
+
+      reason = match[1].trim();
+      amount = Number(match[2].replaceAll(',', ''));
+      category = guessCategory(reason);
+      date = null;
     }
 
-    const match = value.match(
-      /^(.*?)\s+-\s+(?:rs\.?\s*|₹\s*)?([\d,]+(?:\.\d{1,2})?)\s*$/i
-    );
-
-    if (!match) {
-      invalid.push(index + 1);
-      return;
-    }
-
-    const reason = match[1].trim();
-
-    const amount = Number(
-      match[2].replaceAll(',', '')
-    );
-
-    if (
-      !reason ||
-      !Number.isFinite(amount) ||
-      amount <= 0
-    ) {
+    if (!reason || !Number.isFinite(amount) || amount <= 0) {
       invalid.push(index + 1);
       return;
     }
@@ -931,7 +965,8 @@ function parseTXT(text) {
     rows.push({
       reason,
       amount,
-      category: guessCategory(reason)
+      category,
+      date
     });
   });
 
@@ -960,11 +995,10 @@ $('importFile').addEventListener('change', async event => {
 
     if (!rows.length) {
       $('importStatus').textContent =
-        'No valid expense lines found. Use: Groceries - 500';
+        'No valid expense lines found.';
       return;
     }
 
-    // Count matching entries already stored.
     const counts = new Map();
 
     for (const expense of expenses) {
@@ -994,17 +1028,18 @@ $('importFile').addEventListener('change', async event => {
       if (occurrence > (counts.get(key) || 0)) {
         newRows.push({
           ...expense,
-          id: uid(),
-          date: null
+          id: uid()
         });
       }
     }
 
     if (newRows.length) {
+      const previousExpenses = expenses;
+
       expenses = [...newRows, ...expenses];
 
       if (!save()) {
-        expenses = expenses.slice(newRows.length);
+        expenses = previousExpenses;
         return;
       }
 
@@ -1022,7 +1057,7 @@ $('importFile').addEventListener('change', async event => {
             invalid.join(', ') + '. '
           : ''
       ) +
-      'Review suggested categories using Edit.';
+      'Categories and dates restored where available.';
 
   } catch (error) {
     $('importStatus').textContent =
@@ -1040,10 +1075,34 @@ $('exportButton').addEventListener('click', () => {
     return;
   }
 
+  function formatDate(dateValue) {
+    if (!dateValue) return 'N/A';
+
+    const date = new Date(dateValue);
+
+    if (isNaN(date.getTime())) return 'N/A';
+
+    const year = date.getFullYear();
+    const month = String(date.getMonth() + 1).padStart(2, '0');
+    const day = String(date.getDate()).padStart(2, '0');
+
+    return `${year}-${month}-${day}`;
+  }
+
+  const lines = expenses.map(e => {
+    const date = formatDate(e.date);
+    const category = categoryOf(e);
+    const reason = String(e.reason || 'Expense')
+      .replace(/\|/g, '/')
+      .replace(/[\r\n]+/g, ' ');
+
+    const amount = Number(e.amount).toFixed(2);
+
+    return `${date} | ${category} | ${reason} | ${amount}`;
+  });
+
   const text =
-    expenses.map(e =>
-      `${e.reason} - ${e.amount}`
-    ).join('\n') +
+    lines.join('\n') +
     '\n\nTotal - ' + total().toFixed(2);
 
   const blob = new Blob([text], {
